@@ -40,7 +40,9 @@ namespace NzbDrone.Core.Books
         private List<T> Query<T>(string sql, object args = null) => _connection.Query<T>(sql, args, _transaction).ToList();
         private string In(string parameter) => _databaseType == DatabaseType.PostgreSQL ? $"= ANY(@{parameter})" : $"IN @{parameter}";
 
-        public bool MergeBook(int sourceId, int targetId)
+        // absorbEmptyImportCopy: also accept a fileless import copy (UnitKeyHash) without user markers.
+        // Its own monitoring is dropped so the surviving book keeps the user's wanted state.
+        public bool MergeBook(int sourceId, int targetId, bool absorbEmptyImportCopy = false)
         {
             var timer = Stopwatch.StartNew();
             if (sourceId == targetId) return false;
@@ -59,7 +61,8 @@ namespace NzbDrone.Core.Books
             var populated = Query<int>(@"SELECT DISTINCT e.""BookId"" FROM ""Editions"" e
                 JOIN ""BookFiles"" f ON f.""EditionId"" = e.""Id""
                 WHERE e.""BookId"" = @sourceId OR e.""BookId"" = @targetId", new { sourceId, targetId });
-            if (!BookIdentity.CanAbsorbDuplicate(source, populated.Contains(sourceId)))
+            if (!BookIdentity.CanAbsorbDuplicate(source, populated.Contains(sourceId)) &&
+                !(absorbEmptyImportCopy && BookIdentity.IsEmptyImportCopy(source, populated.Contains(sourceId))))
                 throw new InvalidOperationException("A populated or intentional book copy must keep its local identity; only an unpinned fileless duplicate may be absorbed.");
             var targets = editions.Where(edition => edition.BookId == targetId).ToList();
             var editionMap = new Dictionary<int, int>();
@@ -85,7 +88,7 @@ namespace NzbDrone.Core.Books
 
             // Author monitoring is separate: only retain monitoring that this merged pair already had.
             Execute(@"UPDATE ""Books"" SET ""AudiobookMonitored"" = @audio, ""EbookMonitored"" = @ebook
-                      WHERE ""Id"" = @targetId", new { targetId, audio = source.AudiobookMonitored || target.AudiobookMonitored, ebook = source.EbookMonitored || target.EbookMonitored });
+                      WHERE ""Id"" = @targetId", new { targetId, audio = target.AudiobookMonitored || (source.AudiobookMonitored && !absorbEmptyImportCopy), ebook = target.EbookMonitored || (source.EbookMonitored && !absorbEmptyImportCopy) });
             foreach (var table in new[] { "History", "DownloadHistory", "MetadataFiles", "ExtraFiles" })
                 Execute($"UPDATE \"{table}\" SET \"BookId\" = @targetId, \"AuthorId\" = @authorId WHERE \"BookId\" = @sourceId", new { sourceId, targetId, authorId = target.AuthorId });
             Execute("UPDATE \"OtherFiles\" SET \"AuthorId\" = @authorId WHERE \"EditionId\" IN (SELECT \"Id\" FROM \"Editions\" WHERE \"BookId\" = @targetId)", new { targetId, authorId = target.AuthorId });

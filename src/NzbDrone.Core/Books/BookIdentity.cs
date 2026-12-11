@@ -87,6 +87,10 @@ namespace NzbDrone.Core.Books
         internal static bool CanAbsorbDuplicate(Book book, bool hasFiles) =>
             !hasFiles && !HasLocalCopyMarker(book);
 
+        // A per-folder copy created by import that no longer owns files and carries no user intent.
+        internal static bool IsEmptyImportCopy(Book book, bool hasFiles) =>
+            !hasFiles && !string.IsNullOrWhiteSpace(book?.UnitKeyHash) && !HasUserPreservationMarker(book);
+
         internal static bool HasLocalCopyMarker(Book book) =>
             HasUserPreservationMarker(book) || !string.IsNullOrWhiteSpace(book.UnitKeyHash);
 
